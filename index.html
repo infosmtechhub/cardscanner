@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Business Card → My Outlook Contacts</title>
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3/lib/msal-browser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<style>
+  :root{--brand:#0f6cbd;--bg:#f5f6f8;--card:#fff;--text:#1b1b1b;--muted:#666;--ok:#1a7f37;--err:#c0392b;}
+  *{box-sizing:border-box;}
+  body{font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:0;}
+  header{background:var(--brand);color:#fff;padding:14px 16px;font-weight:600;font-size:18px;position:sticky;top:0;z-index:5;}
+  main{max-width:520px;margin:0 auto;padding:16px;}
+  .card{background:var(--card);border-radius:12px;padding:16px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.08);}
+  .row{display:flex;flex-direction:column;margin-bottom:10px;}
+  label{font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:600;text-transform:uppercase;letter-spacing:.03em;}
+  input,textarea{padding:10px;border:1px solid #ddd;border-radius:8px;font-size:15px;width:100%;}
+  textarea{min-height:70px;resize:vertical;font-family:monospace;font-size:12px;}
+  button{border:none;border-radius:8px;padding:12px 16px;font-size:15px;font-weight:600;cursor:pointer;}
+  .btn-primary{background:var(--brand);color:#fff;width:100%;}
+  .btn-secondary{background:#e9edf1;color:var(--text);width:100%;margin-top:8px;}
+  .btn-row{display:flex;gap:8px;}
+  .btn-row button{flex:1;}
+  #signinBar{display:flex;justify-content:space-between;align-items:center;}
+  #status{font-size:13px;margin-top:10px;min-height:18px;}
+  .ok{color:var(--ok);} .err{color:var(--err);}
+  .hidden{display:none !important;}
+  #preview{max-width:100%;border-radius:8px;margin-bottom:10px;display:block;}
+  .spinner{display:inline-block;width:14px;height:14px;border:2px solid #ccc;border-top-color:var(--brand);border-radius:50%;animation:spin 0.8s linear infinite;margin-right:6px;vertical-align:middle;}
+  @keyframes spin{to{transform:rotate(360deg);}}
+  .log{font-size:13px;color:var(--muted);}
+  .log-item{padding:6px 0;border-bottom:1px solid #eee;}
+  .pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:10px;background:#e9f3ff;color:var(--brand);margin-left:6px;}
+</style>
+</head>
+<body>
+<header>📇 Business Card → My Contacts</header>
+<main>
+
+  <!-- SIGN IN -->
+  <div class="card" id="authCard">
+    <div id="signinBar">
+      <div id="whoami">Not signed in</div>
+      <button class="btn-primary" style="width:auto;" id="signInBtn">Sign in</button>
+    </div>
+    <div id="status"></div>
+  </div>
+
+  <!-- CAPTURE -->
+  <div class="card hidden" id="captureCard">
+    <div class="row">
+      <label>1. Photograph the card</label>
+      <input type="file" accept="image/*" capture="environment" id="fileInput">
+    </div>
+    <img id="preview" class="hidden">
+    <button class="btn-secondary hidden" id="rescanBtn">Retake photo</button>
+  </div>
+
+  <!-- REVIEW / EDIT -->
+  <div class="card hidden" id="reviewCard">
+    <label style="margin-bottom:10px;display:block;">2. Check &amp; fix the details, then save</label>
+    <div class="row"><label>Full name</label><input id="f_name"></div>
+    <div class="row"><label>Job title</label><input id="f_title"></div>
+    <div class="row"><label>Company</label><input id="f_company"></div>
+    <div class="row"><label>Email</label><input id="f_email" type="email"></div>
+    <div class="row"><label>Mobile phone</label><input id="f_mobile"></div>
+    <div class="row"><label>Office phone</label><input id="f_office"></div>
+    <div class="row"><label>Website</label><input id="f_website"></div>
+    <div class="row"><label>Raw OCR text (reference only)</label><textarea id="f_raw" readonly></textarea></div>
+    <button class="btn-primary" id="saveBtn">Save to my Outlook contacts</button>
+  </div>
+
+  <!-- LOG -->
+  <div class="card hidden" id="logCard">
+    <label style="display:block;margin-bottom:8px;">Saved this session</label>
+    <div class="log" id="logList"></div>
+  </div>
+
+</main>
+
+<script>
+/* ======================= CONFIGURE THESE TWO VALUES ======================= */
+const CLIENT_ID = "YOUR_CLIENT_ID_HERE";     // Application (client) ID from Entra ID app registration
+const TENANT_ID = "YOUR_TENANT_ID_HERE";     // Directory (tenant) ID, or use "organizations"
+/* ============================================================================ */
+
+const msalConfig = {
+  auth: {
+    clientId: CLIENT_ID,
+    authority: `https://login.microsoftonline.com/${TENANT_ID}`,
+    redirectUri: window.location.origin + window.location.pathname
+  },
+  cache: { cacheLocation: "sessionStorage" }
+};
+const graphScopes = ["User.Read", "Contacts.ReadWrite"];
+const msalInstance = new msal.PublicClientApplication(msalConfig);
+
+let account = null;
+
+const el = id => document.getElementById(id);
+const setStatus = (msg, cls) => { el('status').textContent = msg; el('status').className = cls || ''; };
+const show = id => el(id).classList.remove('hidden');
+const hide = id => el(id).classList.add('hidden');
+
+async function init() {
+  await msalInstance.initialize();
+  const resp = await msalInstance.handleRedirectPromise().catch(() => null);
+  const accounts = msalInstance.getAllAccounts();
+  if (accounts.length > 0) {
+    account = accounts[0];
+    onSignedIn();
+  }
+}
+
+async function signIn() {
+  try {
+    setStatus('Signing in…');
+    const result = await msalInstance.loginPopup({ scopes: graphScopes });
+    account = result.account;
+    onSignedIn();
+  } catch (e) {
+    setStatus('Sign-in failed: ' + e.message, 'err');
+  }
+}
+
+function onSignedIn() {
+  el('whoami').textContent = account.username;
+  el('signInBtn').textContent = 'Sign out';
+  el('signInBtn').onclick = signOut;
+  setStatus('Signed in. Ready to scan.', 'ok');
+  show('captureCard');
+}
+
+function signOut() {
+  msalInstance.logoutPopup();
+  account = null;
+  el('whoami').textContent = 'Not signed in';
+  el('signInBtn').textContent = 'Sign in';
+  el('signInBtn').onclick = signIn;
+  hide('captureCard'); hide('reviewCard'); hide('logCard');
+}
+
+async function getToken() {
+  try {
+    const r = await msalInstance.acquireTokenSilent({ scopes: graphScopes, account });
+    return r.accessToken;
+  } catch (e) {
+    const r = await msalInstance.acquireTokenPopup({ scopes: graphScopes, account });
+    return r.accessToken;
+  }
+}
+
+/* ---------- OCR + field extraction ---------- */
+
+el('fileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  el('preview').src = url;
+  show('preview'); show('rescanBtn');
+  hide('reviewCard');
+  setStatus('Reading card…');
+  const { data: { text } } = await Tesseract.recognize(file, 'eng');
+  setStatus('Text extracted. Review below.', 'ok');
+  populateReview(text);
+  show('reviewCard');
+});
+
+el('rescanBtn').addEventListener('click', () => {
+  el('fileInput').value = '';
+  hide('preview'); hide('rescanBtn'); hide('reviewCard');
+});
+
+function extractField(regex, text) {
+  const m = text.match(regex);
+  return m ? m[0].trim() : '';
+}
+
+function populateReview(rawText) {
+  const lines = rawText.split('\n').map(l => l.trim()).filter(Boolean);
+
+  const email = extractField(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/, rawText);
+
+  const phoneMatches = [...rawText.matchAll(/(\+?\d[\d\s\-().]{6,}\d)/g)]
+    .map(m => m[0].replace(/\s{2,}/g, ' ').trim())
+    .filter(p => p.replace(/\D/g, '').length >= 7);
+  const mobile = phoneMatches.find(p => /mob|cell/i.test(rawText.split(p)[0].slice(-15))) || phoneMatches[0] || '';
+  const office = phoneMatches.find(p => p !== mobile) || '';
+
+  let website = '';
+  const textWithoutEmail = email ? rawText.split(email).join(' ') : rawText;
+  const urlCandidates = textWithoutEmail.match(/((https?:\/\/)?(www\.)?[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(\.[a-zA-Z]{2,})?(\/\S*)?)/g) || [];
+  website = urlCandidates.find(u => !u.includes('@')) || '';
+
+  const titleKeywords = /manager|director|ceo|cto|cfo|coo|president|head of|executive|officer|vp|vice president|founder|engineer|consultant|analyst|associate|partner|proprietor/i;
+  const companyKeywords = /\b(inc|ltd|llc|pvt|corp|co\.|group|industries|enterprises|solutions|technologies|bank|finance|capital|india|limited)\b/i;
+
+  let name = '', title = '', company = '';
+  for (const line of lines) {
+    if (line.includes('@') || /https?:|www\./i.test(line) || phoneMatches.some(p => line.includes(p))) continue;
+    if (!title && titleKeywords.test(line)) { title = line; continue; }
+    if (!company && companyKeywords.test(line)) { company = line; continue; }
+    if (!name) { name = line; }
+  }
+
+  el('f_name').value = name;
+  el('f_title').value = title;
+  el('f_company').value = company;
+  el('f_email').value = email;
+  el('f_mobile').value = mobile;
+  el('f_office').value = office;
+  el('f_website').value = website;
+  el('f_raw').value = rawText;
+}
+
+/* ---------- Save to Graph ---------- */
+
+el('saveBtn').addEventListener('click', async () => {
+  const name = el('f_name').value.trim();
+  const parts = name.split(' ');
+  const givenName = parts[0] || '';
+  const surname = parts.slice(1).join(' ') || '';
+
+  const contact = {
+    givenName,
+    surname,
+    displayName: name,
+    jobTitle: el('f_title').value.trim() || undefined,
+    companyName: el('f_company').value.trim() || undefined,
+    emailAddresses: el('f_email').value.trim() ? [{ address: el('f_email').value.trim(), name }] : [],
+    mobilePhone: el('f_mobile').value.trim() || undefined,
+    businessPhones: el('f_office').value.trim() ? [el('f_office').value.trim()] : [],
+    businessHomePage: el('f_website').value.trim() || undefined,
+    personalNotes: 'Captured via card scanner app.\n\nRaw OCR:\n' + el('f_raw').value.trim()
+  };
+
+  setStatus('Saving to your Outlook contacts…');
+  el('saveBtn').disabled = true;
+  try {
+    const token = await getToken();
+    const resp = await fetch('https://graph.microsoft.com/v1.0/me/contacts', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(contact)
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text();
+      throw new Error(`Graph API ${resp.status}: ${errBody}`);
+    }
+    setStatus('Saved to your contacts.', 'ok');
+    addLog(name || '(no name)', true);
+    resetForNextScan();
+  } catch (e) {
+    setStatus('Save failed: ' + e.message, 'err');
+    addLog(name || '(no name)', false);
+  } finally {
+    el('saveBtn').disabled = false;
+  }
+});
+
+function addLog(name, success) {
+  show('logCard');
+  const div = document.createElement('div');
+  div.className = 'log-item';
+  div.innerHTML = `${success ? '✅' : '⚠️'} ${name} <span class="pill">${new Date().toLocaleTimeString()}</span>`;
+  el('logList').prepend(div);
+}
+
+function resetForNextScan() {
+  el('fileInput').value = '';
+  hide('preview'); hide('rescanBtn'); hide('reviewCard');
+}
+
+el('signInBtn').addEventListener('click', signIn);
+init();
+</script>
+</body>
+</html>
