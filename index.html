@@ -81,8 +81,8 @@
 
 <script>
 /* ======================= CONFIGURE THESE TWO VALUES ======================= */
-const CLIENT_ID = "YOUR_CLIENT_ID_HERE";     // Application (client) ID from Entra ID app registration
-const TENANT_ID = "YOUR_TENANT_ID_HERE";     // Directory (tenant) ID, or use "organizations"
+const CLIENT_ID = "58238fb3-bc7f-423f-9793-6cfd5509734c";     // Application (client) ID from Entra ID app registration
+const TENANT_ID = "4909b110-110b-41b1-8d85-784103e66e24";     // Directory (tenant) ID, or use "organizations"
 /* ============================================================================ */
 
 const msalConfig = {
@@ -93,7 +93,7 @@ const msalConfig = {
   },
   cache: { cacheLocation: "sessionStorage" }
 };
-const graphScopes = ["User.Read", "Contacts.ReadWrite"];
+const graphScopes = ["User.Read", "Contacts.ReadWrite"];6:05 PM 7/3/2026
 const msalInstance = new msal.PublicClientApplication(msalConfig);
 
 let account = null;
